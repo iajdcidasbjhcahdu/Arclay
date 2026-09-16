@@ -2,11 +2,14 @@
  * Import the product catalog workbook into MongoDB.
  *
  * Sheets used (names configurable in catalog-import.config.js → sheets):
- *   CATEGORY PAGE MASTER      top-level categories
- *   SUB-CATEGORY PAGE MASTER  sub-categories + their parent
- *   NEW PRODUCT PAGE          one row per product: name, category, descriptions, GST, HSN
- *   Variations                one row per SKU for EVERY product (variated or not):
- *                             Opt 1/2 Name+Value, Barcode, MRP/CP/SP, dates
+ *   CATEGORY               top-level categories
+ *   SUB-CATEGORY           sub-categories + their parent
+ *   FINAL PRODUCT MASTER   one row per product: name, category, brand, descriptions, SEO
+ *   VARIATED PRODUCT LIST  one row per SKU, keyed by "Parent Product Name":
+ *                          Opt 1/2 Name+Value, Barcode, MRP/CP/SP, dates
+ *
+ * The product sheet carries no prices, so every price comes from the variations
+ * sheet. Products with no rows there are handled per defaults.onMissingVariations.
  *
  * Prices, barcodes and options come from Variations only. A product with rows
  *   Flavour=Fruity Fun Weight=33g / Flavour=Choco chill Weight=33g / Flavour=Fruity Fun Weight=110g
@@ -131,6 +134,25 @@ function parseDate(value) {
     return Number.isNaN(d.getTime()) ? null : d;
 }
 
+// Fields compared when the same product name appears twice, to report exactly
+// what the ignored row would have changed.
+const DUPLICATE_COMPARE_FIELDS = [
+    "Category",
+    "Sub-Category",
+    "Is Variated",
+    "Brand name ",
+    "Image URL",
+    "Short Description",
+    "Long Description",
+    "Status",
+];
+
+/** Keep CSV cells readable — the full text is in the workbook anyway. */
+function short(value, max = 60) {
+    const s = trim(value);
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
 function isUrl(value) {
     return /^https?:\/\//i.test(trim(value));
 }
@@ -191,27 +213,49 @@ function buildProductsFromRows(productName, varRows, optCfg, warn) {
     const comboSeen = new Map(); // comboKey -> times seen so far
     const copies = []; // index k -> rows for product copy k
     let filledMissing = false;
+    const missingDetails = [];
+    const splitDetails = [];
 
     for (const { vr, pairs } of parsed) {
         const attributes = {};
         for (const typeName of typeOrder) {
             const pair = pairs.find((p) => p.name === typeName);
-            if (!pair) filledMissing = true;
+            if (!pair) {
+                filledMissing = true;
+                missingDetails.push(
+                    `barcode ${trim(vr.Barcode) || "(blank)"} MRP ${trim(vr.MRP) || "?"} has no ${typeName}`
+                );
+            }
             attributes[typeName] = pair ? pair.value : optCfg.missingOptionValue;
         }
         const comboKey = typeOrder.map((t) => `${t}=${attributes[t].toLowerCase()}`).join("|");
         const k = comboSeen.get(comboKey) || 0;
         comboSeen.set(comboKey, k + 1);
+        if (k > 0) {
+            splitDetails.push(
+                `${comboKey} repeated: barcode ${trim(vr.Barcode) || "(blank)"} MRP ${trim(vr.MRP) || "?"} SP ${trim(vr.SP) || "?"}`
+            );
+        }
         if (!copies[k]) copies[k] = [];
         copies[k].push({ vr, attributes });
     }
 
     if (filledMissing) {
-        warn(productName, `some rows lack one of [${typeOrder.join(", ")}]`, `filled with "${optCfg.missingOptionValue}"`);
+        warn(
+            productName,
+            `some rows lack one of [${typeOrder.join(", ")}]`,
+            `filled with "${optCfg.missingOptionValue}"`,
+            missingDetails.join("; ")
+        );
     }
     if (copies.length > 1) {
         const names = copies.slice(1).map((_, i) => `"${productName} (${i + 2})"`);
-        warn(productName, `${copies.length - 1} row(s) repeat an option combo`, `split into extra product(s) ${names.join(", ")}`);
+        warn(
+            productName,
+            `${copies.length - 1} row(s) repeat an option combo`,
+            `split into extra product(s) ${names.join(", ")}`,
+            splitDetails.join("; ")
+        );
     }
 
     return copies.map((items, k) => {
@@ -511,29 +555,35 @@ async function main() {
     console.log("Defaults:", config.defaults);
 
     const sheets = {
-        categories: "CATEGORY PAGE MASTER",
-        subCategories: "SUB-CATEGORY PAGE MASTER",
-        products: "NEW PRODUCT PAGE",
-        variations: "Variations",
+        categories: "CATEGORY ",
+        subCategories: "SUB-CATEGORY ",
+        products: "FINAL PRODUCT MASTER",
+        variations: "VARIATED PRODUCT LIST",
         ...(config.sheets || {}),
     };
+    // The variations sheet names its product column differently from the
+    // product sheet, so the join key is configurable rather than assumed.
+    const variationProductColumn = config.variationProductColumn || "Parent Product Name";
 
     const wb = XLSX.readFile(excelAbs, { cellDates: true });
     const categories = sheetRows(wb, sheets.categories).filter((r) => trim(r["Category Name"]));
     const subCategories = sheetRows(wb, sheets.subCategories).filter((r) => trim(r["Sub-Category Name"]));
     const products = sheetRows(wb, sheets.products, ["Barcode"]).filter((r) => trim(r["Product Name"]));
     const variations = sheetRows(wb, sheets.variations, ["Barcode", "MFG Date", "Expire Date"]).filter((r) =>
-        trim(r["Product Name"])
+        trim(r[variationProductColumn])
     );
 
-    // Variations is the source of truth for SKUs: every product's rows, keyed by name.
+    // The variations sheet is the source of truth for SKUs and prices. The join
+    // is case-insensitive: the two sheets disagree on capitalisation for some
+    // products ("Subhlakshmi Ajwain" vs "Subhlakshmi ajwain"), and an exact
+    // match would leave the product priceless and its SKU rows orphaned.
     const varsByProduct = new Map();
     for (const row of variations) {
-        const name = trim(row["Product Name"]);
-        if (!varsByProduct.has(name)) varsByProduct.set(name, []);
-        varsByProduct.get(name).push(row);
+        const key = trim(row[variationProductColumn]).toLowerCase();
+        if (!varsByProduct.has(key)) varsByProduct.set(key, { name: trim(row[variationProductColumn]), rows: [] });
+        varsByProduct.get(key).rows.push(row);
     }
-    const productNames = new Set(products.map((r) => trim(r["Product Name"])));
+    const productNames = new Set(products.map((r) => trim(r["Product Name"]).toLowerCase()));
 
     // A barcode listed under two different products can't be trusted for
     // either — drop it from both so neither product scans as the other.
@@ -542,7 +592,7 @@ async function main() {
         const code = trim(row.Barcode);
         if (!code) continue;
         if (!barcodeProducts.has(code)) barcodeProducts.set(code, new Set());
-        barcodeProducts.get(code).add(trim(row["Product Name"]));
+        barcodeProducts.get(code).add(trim(row[variationProductColumn]));
     }
     const conflictBarcodes = new Set(
         [...barcodeProducts.entries()].filter(([, owners]) => owners.size > 1).map(([code]) => code)
@@ -558,8 +608,22 @@ async function main() {
             `${products.length} products, ${variations.length} variation rows (${varsByProduct.size} products)`
     );
 
-    if (!config.dryRun) {
+    // Read before the wipe, not after: with onMissingVariations "keepExisting"
+    // these are the only surviving prices for products the sheet cannot price.
+    // A dry run connects too, read-only, so its preview is accurate.
+    const priorProducts = new Map();
+    const needsPriorPrices = config.defaults.onMissingVariations === "keepExisting";
+    let connected = false;
+
+    if (!config.dryRun || needsPriorPrices) {
         await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
+        connected = true;
+    }
+    if (needsPriorPrices) {
+        const existing = await Product.find({}, { name: 1, variants: 1, variationTypes: 1 }).lean();
+        for (const p of existing) priorProducts.set(p.name.toLowerCase(), p);
+    }
+    if (!config.dryRun) {
         if (config.wipeExistingCatalog) {
             const p = await Product.deleteMany({});
             const c = await Category.deleteMany({});
@@ -586,17 +650,27 @@ async function main() {
         productsSkipped: 0,
         variants: 0,
         multiTypeProducts: 0,
+        pricesCarriedOver: 0,
+        pricelessProducts: 0,
+        duplicateRows: 0,
+        orphansAdopted: 0,
         imagesFetched: 0,
         imagesMissing: 0,
         imagesRehosted: 0,
         errors: [],
         warnings: [],
     };
-    const warn = (product, issue, action) => stats.warnings.push({ product, issue, action });
+    const warn = (product, issue, action, details = "") =>
+        stats.warnings.push({ product, issue, action, details });
     for (const code of conflictBarcodes) {
         for (const owner of barcodeProducts.get(code)) {
             const others = [...barcodeProducts.get(code)].filter((n) => n !== owner).map((n) => `"${n}"`).join(", ");
-            warn(owner, `barcode ${code} also on ${others}`, "barcode dropped, a placeholder code generated");
+            warn(
+                owner,
+                `barcode ${code} also on ${others}`,
+                "barcode dropped, a placeholder code generated",
+                "a shared barcode would make one product scan as the other at the till"
+            );
         }
     }
     if (fallbackCategory) console.log(`Blank category → "${fallbackCategory}"`);
@@ -655,10 +729,51 @@ async function main() {
         stats.subcategories++;
     }
 
-    for (const name of varsByProduct.keys()) {
-        if (!productNames.has(name)) {
-            stats.errors.push(`${name}: has Variations rows but no row on "${sheets.products}" — skipped`);
+    // SKU rows whose parent is missing from the product sheet. Those rows carry
+    // their own Category/Sub-Category/brand/description, so a product row can be
+    // built from them rather than dropping priced stock on the floor.
+    const createOrphans = (config.defaults.onOrphanVariations || "create") === "create";
+    for (const [key, { name, rows }] of varsByProduct) {
+        if (productNames.has(key)) continue;
+
+        if (!createOrphans) {
+            stats.errors.push(`${name}: has SKU rows but no row on "${sheets.products}" — skipped`);
+            continue;
         }
+
+        // Take each field from the first SKU row that actually fills it in.
+        const pick = (...columns) => {
+            for (const row of rows) {
+                for (const column of columns) {
+                    const value = trim(row[column]);
+                    if (value) return value;
+                }
+            }
+            return "";
+        };
+
+        products.push({
+            "Product Name": name,
+            Category: pick("Category"),
+            "Sub-Category": pick("Sub-Category"),
+            "Short Description": pick("Short Description"),
+            "Long Description": pick("Long Description"),
+            "Brand name ": pick("Brand Name", "Brand name ", "Brand"),
+            "Image URL": pick("Image URL"),
+            "SEO Title": pick("SEO Title"),
+            "Meta Description": pick("Meta Description"),
+            "URL Route / Slug": pick("URL Route / Slug"),
+            "Meta Keywords": pick("Meta Keywords"),
+            Status: pick("Status"),
+        });
+        productNames.add(key);
+        stats.orphansAdopted++;
+        warn(
+            name,
+            `has ${rows.length} SKU row(s) but no row on "${sheets.products}"`,
+            "product built from its SKU rows",
+            `category "${pick("Category") || "(blank)"}" / "${pick("Sub-Category") || "(blank)"}" taken from the SKU rows`
+        );
     }
 
     const takenBarcodes = new Set();
@@ -681,12 +796,48 @@ async function main() {
         missingOptionValue: config.defaults.missingOptionValue || "Regular",
     };
 
+    // Two rows sharing a Product Name would have the second silently overwrite
+    // the first. In this workbook such rows are the same product typed twice
+    // with reworded copy, so "merge" keeps the first and drops the repeat;
+    // "split" imports it separately as "Name (2)".
+    const nameUses = new Map();
+    const firstRowByName = new Map();
+    const mergeDuplicates = (config.defaults.onDuplicateProductName || "merge") === "merge";
+
     for (const row of products) {
-        const name = trim(row["Product Name"]);
+        const sheetName = trim(row["Product Name"]);
+        const seen = (nameUses.get(sheetName.toLowerCase()) || 0) + 1;
+        nameUses.set(sheetName.toLowerCase(), seen);
+
+        if (seen > 1 && mergeDuplicates) {
+            // Spell out what the ignored row said, so a real difference hiding
+            // behind a duplicate name is visible instead of silently dropped.
+            const kept = firstRowByName.get(sheetName.toLowerCase());
+            const differing = [];
+            for (const field of DUPLICATE_COMPARE_FIELDS) {
+                const a = trim(kept?.[field]);
+                const b = trim(row[field]);
+                if (a !== b) differing.push(`${field}: kept "${short(a)}" / dropped "${short(b)}"`);
+            }
+            warn(
+                sheetName,
+                `appears ${seen} times on "${sheets.products}"`,
+                "duplicate row ignored, first one kept",
+                differing.length ? differing.join("; ") : "the two rows are identical"
+            );
+            stats.duplicateRows++;
+            continue;
+        }
+        firstRowByName.set(sheetName.toLowerCase(), row);
+
+        const name = seen === 1 ? sheetName : `${sheetName} (${seen})`;
+        if (seen > 1) {
+            warn(sheetName, `appears ${seen} times on "${sheets.products}"`, `this row imported as "${name}"`);
+        }
         try {
             let categoryName = trim(row.Category);
             if (!categoryName && fallbackCategory) {
-                warn(name, "blank Category", `mapped to "${fallbackCategory}"`);
+                warn(name, "blank Category", `mapped to "${fallbackCategory}"`, "set a Category on the product sheet to place it correctly");
                 categoryName = fallbackCategory;
             }
             if (!categoryName) {
@@ -721,18 +872,62 @@ async function main() {
                 });
             }
 
-            const varRows = varsByProduct.get(name) || [];
+            // Status is authoritative when present; a blank means active.
+            const sheetActive = statusActive(row);
+
+            const varRows = varsByProduct.get(name.toLowerCase())?.rows || [];
             let jobs;
+            let priceless = false;
+
             if (varRows.length) {
                 jobs = buildProductsFromRows(name, varRows, optCfg, warn);
-            } else if (config.defaults.treatMissingVariationsAsSimple) {
-                // No SKU rows at all — fall back to the product sheet's own price columns.
-                warn(name, `no rows on "${sheets.variations}"`, `single variant from "${sheets.products}" prices`);
-                jobs = [{ name, variationTypes: [], items: [{ vr: row, attributes: {} }] }];
             } else {
-                stats.errors.push(`${name}: no rows on "${sheets.variations}" — skipped`);
-                stats.productsSkipped++;
-                continue;
+                // The product sheet has no price columns, so a product with no
+                // SKU rows cannot be priced from the workbook at all.
+                const mode = config.defaults.onMissingVariations || "skip";
+                const prior = priorProducts.get(name.toLowerCase());
+
+                const canKeep = mode !== "skip" && prior?.variants?.length;
+
+                if (canKeep) {
+                    warn(
+                        name,
+                        `no rows on "${sheets.variations}"`,
+                        "kept the price already in the database",
+                        `${prior.variants.length} variant(s) carried over, e.g. MRP ${prior.variants[0]?.regularPrice ?? "?"}`
+                    );
+                    stats.pricesCarriedOver++;
+                    jobs = [
+                        {
+                            name,
+                            variationTypes: prior.variationTypes || [],
+                            items: prior.variants.map((v) => ({ vr: null, prebuilt: v, attributes: v.attributes || {} })),
+                        },
+                    ];
+                } else if (mode !== "zero") {
+                    // Nothing to price it with, and we are not creating ₹0 shells.
+                    warn(
+                        name,
+                        `no rows on "${sheets.variations}"`,
+                        "not imported — no price anywhere",
+                        `add rows for "${name}" on "${sheets.variations}", then re-run`
+                    );
+                    stats.productsSkipped++;
+                    continue;
+                } else {
+                    // "zero" (or keepExisting with nothing to keep): create it so
+                    // the catalog is complete, but inactive so it cannot be sold
+                    // at ₹0 by accident.
+                    warn(
+                        name,
+                        "no price in the workbook",
+                        "created at ₹0 and left INACTIVE for pricing",
+                        `add rows for "${name}" on "${sheets.variations}" to price it`
+                    );
+                    priceless = true;
+                    stats.pricelessProducts++;
+                    jobs = [{ name, variationTypes: [], items: [{ vr: null, attributes: {} }] }];
+                }
             }
 
             const images = trim(row["Image URL"])
@@ -746,29 +941,69 @@ async function main() {
                 if (job.variationTypes.length > 1) stats.multiTypeProducts++;
 
                 const variants = [];
-                for (const { vr, attributes } of job.items) {
+                for (const { vr, attributes, prebuilt } of job.items) {
+                    if (prebuilt) {
+                        // Carried over wholesale from the existing product.
+                        variants.push({ ...prebuilt });
+                        if (prebuilt.barcode) {
+                            takenBarcodes.add(String(prebuilt.barcode));
+                            barcodeOwner.set(String(prebuilt.barcode), job.name);
+                        }
+                        continue;
+                    }
+                    if (!vr) {
+                        const autoGen = config.defaults.generateMissingBarcodes;
+                        variants.push({
+                            attributes,
+                            regularPrice: 0,
+                            salePrice: 0,
+                            costPrice: null,
+                            stock: 0,
+                            sku: "",
+                            barcode: autoGen
+                                ? await uniqueBarcode(takenBarcodes, { dryRun: config.dryRun })
+                                : "",
+                            isAutoGeneratedBarcode: autoGen,
+                            expiresAt: null,
+                        });
+                        continue;
+                    }
                     const mrp = parseMoney(vr.MRP, 0);
                     let sale = parseMoney(vr.SP, null);
                     if (sale == null && config.defaults.salePriceFallsBackToMrp) sale = mrp;
-                    const cost = parseNumber(trim(vr.CP).replace(/[₹,]/g, ""), null) ?? config.defaults.costPrice;
+                    const cost = parseMoney(vr.CP, null) ?? config.defaults.costPrice;
 
+                    const hasSheetBarcode = Boolean(trim(vr.Barcode));
                     let barcode = trim(vr.Barcode);
                     if (conflictBarcodes.has(barcode)) barcode = "";
                     // Same code already used by another product this run (a split
                     // copy of a duplicate row) or already in the DB → same rule: drop it.
                     const owner = barcode ? barcodeOwner.get(barcode) : null;
                     if (owner && owner !== job.name) {
-                        warn(job.name, `barcode ${barcode} already on "${owner}"`, "barcode dropped, a placeholder code generated");
+                        warn(
+                            job.name,
+                            `barcode ${barcode} already on "${owner}"`,
+                            "barcode dropped, a placeholder code generated",
+                            `variant ${JSON.stringify(attributes)}`
+                        );
                         barcode = "";
                     } else if (owner === job.name) {
-                        warn(job.name, `barcode ${barcode} on two of its own variants`, "second one dropped, a placeholder code generated");
+                        warn(
+                            job.name,
+                            `barcode ${barcode} on two of its own variants`,
+                            "second one dropped, a placeholder code generated",
+                            `variant ${JSON.stringify(attributes)}`
+                        );
                         barcode = "";
                     }
+                    let isAutoGeneratedBarcode = false;
                     if (!barcode && config.defaults.generateMissingBarcodes) {
                         barcode = await uniqueBarcode(takenBarcodes, { dryRun: config.dryRun });
+                        isAutoGeneratedBarcode = true;
                     } else if (barcode) {
                         takenBarcodes.add(barcode);
                         barcodeOwner.set(barcode, job.name);
+                        isAutoGeneratedBarcode = !hasSheetBarcode;
                     }
 
                     variants.push({
@@ -779,6 +1014,7 @@ async function main() {
                         stock: config.defaults.stock,
                         sku: "",
                         barcode: barcode || "",
+                        isAutoGeneratedBarcode,
                         expiresAt: parseDate(vr["Expire Date"]),
                     });
                 }
@@ -790,7 +1026,9 @@ async function main() {
                 }
 
                 // Real sheet barcodes only (not generated ones) — the only ones Open Food Facts can match.
-                const rawBarcodes = [...new Set(job.items.map(({ vr }) => trim(vr.Barcode)).filter(Boolean))];
+                const rawBarcodes = [
+                    ...new Set(job.items.map(({ vr }) => trim(vr?.Barcode)).filter(Boolean)),
+                ];
                 let productImages = images;
                 const wantImages = config.imageLookup?.onlyIfMissing !== false ? images.length === 0 : true;
                 if (imageLookup.enabled && wantImages) {
@@ -825,8 +1063,24 @@ async function main() {
                 }
 
                 const derived = syncDerived(variants);
+                // The sheet's SEO columns have no dedicated schema fields, so
+                // they go in `meta`, which is where the model keeps extra data.
+                const meta = {};
+                const brand = trim(row["Brand name "] || row["Brand Name"] || row.Brand);
+                if (brand) meta.brand = brand;
+                for (const [key, column] of [
+                    ["seoTitle", "SEO Title"],
+                    ["metaDescription", "Meta Description"],
+                    ["slug", "URL Route / Slug"],
+                    ["metaKeywords", "Meta Keywords"],
+                ]) {
+                    const value = trim(row[column]);
+                    if (value) meta[key] = value;
+                }
+
                 const payload = {
                     name: job.name,
+                    brand: brand || "",
                     images: productImages,
                     description: trim(row["Short Description"]),
                     long_description: trim(row["Long Description"]),
@@ -834,11 +1088,13 @@ async function main() {
                     variants,
                     category: categoryId,
                     subcategory: subcategoryId,
-                    isActive: config.isActive,
+                    // A priceless product is created but held back from sale.
+                    isActive: priceless ? false : sheetActive && config.isActive,
                     isFeatured: config.isFeatured,
                     barcode: "",
                     taxRate,
                     hsn,
+                    meta,
                     ...derived,
                 };
 
@@ -886,19 +1142,35 @@ async function main() {
     console.log(`  Skipped:        ${stats.productsSkipped}`);
     console.log(`  Variant rows:   ${stats.variants}`);
     console.log(`  Multi-type:     ${stats.multiTypeProducts} products with 2+ variation types`);
+    console.log(`  Price kept:     ${stats.pricesCarriedOver} products priced from the existing database`);
+    console.log(`  Priceless:      ${stats.pricelessProducts} products created at ₹0 and left INACTIVE`);
+    console.log(`  Duplicates:     ${stats.duplicateRows} repeated product rows ignored`);
+    console.log(`  Adopted:        ${stats.orphansAdopted} products built from SKU rows with no product row`);
     console.log(`  Images fetched: ${stats.imagesFetched} (Open Food Facts)`);
     console.log(`  Images rehosted: ${stats.imagesRehosted} (Cloudinary, <${(config.cloudinaryUpload?.maxBytes || 0) / 1024}KB WebP)`);
     console.log(`  Images missing: ${stats.imagesMissing} products (needs manual sourcing)`);
     if (stats.warnings.length) {
         console.log(`\n  Handled issues (${stats.warnings.length}):`);
-        console.table(stats.warnings.map((w) => ({ Product: w.product, Issue: w.issue, Action: w.action })));
+        console.table(
+            stats.warnings.map((w) => ({ Product: w.product, Issue: w.issue, Action: w.action }))
+        );
+
+        // The console table truncates; the CSV carries the full detail, plus the
+        // hard errors so one file is the whole picture of what the run decided.
         const csvPath = path.join(path.dirname(excelAbs), "catalog-import-issues.csv");
-        const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+        const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+        const rows = [
+            ...stats.warnings.map((w) => ["Handled", w.product, w.issue, w.action, w.details]),
+            ...stats.errors.map((e) => {
+                const [product, ...rest] = String(e).split(":");
+                return ["Not imported", product.trim(), rest.join(":").trim(), "product skipped", ""];
+            }),
+        ];
         fs.writeFileSync(
             csvPath,
-            ["Product,Issue,Action", ...stats.warnings.map((w) => [w.product, w.issue, w.action].map(esc).join(","))].join("\n")
+            ["Severity,Product,Issue,Action,Details", ...rows.map((r) => r.map(esc).join(","))].join("\n")
         );
-        console.log(`  Written to ${csvPath}`);
+        console.log(`  Written to ${csvPath} (${rows.length} rows, full detail)`);
     }
     if (stats.errors.length) {
         console.log(`  Issues (${stats.errors.length}):`);
@@ -906,7 +1178,7 @@ async function main() {
         if (stats.errors.length > 40) console.log(`   … ${stats.errors.length - 40} more`);
     }
 
-    if (!config.dryRun) await mongoose.disconnect();
+    if (connected) await mongoose.disconnect();
 }
 
 main().catch((err) => {

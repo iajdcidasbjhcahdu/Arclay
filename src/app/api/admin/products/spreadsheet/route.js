@@ -217,6 +217,7 @@ async function postHandler(req) {
 
                     const fields = {
                         name,
+                        brand: trim(row["Brand name "] || row["Brand Name"] || row.Brand),
                         images,
                         description: trim(row["Short Description"]),
                         long_description: trim(row["Long Description"]),

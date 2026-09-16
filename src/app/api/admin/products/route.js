@@ -25,6 +25,7 @@ async function getHandler(req) {
         if (search) {
             query.$or = [
                 { name: { $regex: search, $options: "i" } },
+                { brand: { $regex: search, $options: "i" } },
                 { description: { $regex: search, $options: "i" } },
             ];
         }
@@ -75,7 +76,7 @@ async function getHandler(req) {
 async function postHandler(req) {
     try {
         const {
-            name, images, description, variationTypes, variants, category,
+            name, brand, images, description, variationTypes, variants, category,
             subcategory, isActive, barcode, taxRate, hsn,
             metaTemplates, customMetaFields, meta
         } = await req.json();
@@ -120,6 +121,7 @@ async function postHandler(req) {
 
         const product = await Product.create({
             name,
+            brand: (brand || "").trim(),
             images: images || [],
             description: description || "",
             variationTypes: variationTypes || [],
