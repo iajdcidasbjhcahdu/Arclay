@@ -8,7 +8,7 @@ export const LABEL_SIZES = {
         widthMm: 50,
         heightMm: 25,
         moduleWidth: 0.85,
-        barHeight: 14,
+        barHeight: 32,
         showBarcodeText: false,
         layout: "stack",
     },
@@ -17,7 +17,7 @@ export const LABEL_SIZES = {
         widthMm: 50,
         heightMm: 30,
         moduleWidth: 0.9,
-        barHeight: 16,
+        barHeight: 42,
         showBarcodeText: false,
         layout: "stack",
     },
@@ -87,26 +87,26 @@ function renderLabelCanvas(item, size, showSalePrice) {
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = "#000";
     ctx.textBaseline = "top";
+    ctx.textAlign = "center";
 
-    const pad = mmToPx(1.2);
-    const colGap = mmToPx(1.5);
-    const textW = Math.floor((w - pad * 2) * 0.52);
-    const codeW = w - pad * 2 - textW - colGap;
+    const pad = mmToPx(1);
+    const fullW = w - pad * 2;
+    const centerX = w / 2;
 
     const productName = String(item.productName || "");
     const subtitle = subtitleFor(productName, item.variant);
     const variant = item.variant || {};
 
-    // --- text column ---
+    // --- top section: product details ---
     let ty = pad;
-    ctx.font = `bold ${Math.round(mmToPx(2.6))}px sans-serif`;
-    ctx.fillText(productName, pad, ty, textW);
-    ty += mmToPx(3.2);
+    ctx.font = `bold ${Math.round(mmToPx(2.5))}px sans-serif`;
+    ctx.fillText(productName, centerX, ty, fullW);
+    ty += mmToPx(3.0);
 
     if (subtitle) {
-        ctx.font = `${Math.round(mmToPx(1.9))}px sans-serif`;
-        ctx.fillText(subtitle, pad, ty, textW);
-        ty += mmToPx(2.4);
+        ctx.font = `${Math.round(mmToPx(1.8))}px sans-serif`;
+        ctx.fillText(subtitle, centerX, ty, fullW);
+        ty += mmToPx(2.3);
     }
 
     const hasSale =
@@ -114,42 +114,58 @@ function renderLabelCanvas(item, size, showSalePrice) {
     if (hasSale) {
         const mrp = `₹${Number(variant.regularPrice).toLocaleString("en-IN")}`;
         const sale = `₹${Number(variant.salePrice).toLocaleString("en-IN")}`;
-        ctx.font = `${Math.round(mmToPx(1.8))}px sans-serif`;
-        ctx.fillText(mrp, pad, ty, textW);
+        ctx.font = `${Math.round(mmToPx(1.7))}px sans-serif`;
         const mrpW = ctx.measureText(mrp).width;
+        ctx.font = `bold ${Math.round(mmToPx(2.6))}px sans-serif`;
+        const saleW = ctx.measureText(sale).width;
+        
+        const gap = mmToPx(1.5);
+        const totalPriceW = mrpW + gap + saleW;
+        const startX = centerX - totalPriceW / 2;
+
+        // Draw strikethrough MRP
+        ctx.textAlign = "left";
+        ctx.font = `${Math.round(mmToPx(1.7))}px sans-serif`;
+        ctx.fillText(mrp, startX, ty);
         ctx.strokeStyle = "#000";
         ctx.beginPath();
-        ctx.moveTo(pad, ty + mmToPx(1.1));
-        ctx.lineTo(pad + mrpW, ty + mmToPx(1.1));
+        ctx.moveTo(startX, ty + mmToPx(1));
+        ctx.lineTo(startX + mrpW, ty + mmToPx(1));
         ctx.stroke();
-        ctx.font = `bold ${Math.round(mmToPx(2.8))}px sans-serif`;
-        ctx.fillText(sale, pad + mrpW + mmToPx(1), ty - mmToPx(0.3), textW);
+
+        // Draw Sale Price
+        ctx.font = `bold ${Math.round(mmToPx(2.6))}px sans-serif`;
+        ctx.fillText(sale, startX + mrpW + gap, ty - mmToPx(0.3));
+        ctx.textAlign = "center";
+        ty += mmToPx(3.2);
     } else {
-        ctx.font = `bold ${Math.round(mmToPx(2.8))}px sans-serif`;
+        ctx.font = `bold ${Math.round(mmToPx(2.6))}px sans-serif`;
         ctx.fillText(
             `₹${Number(variant.regularPrice).toLocaleString("en-IN")}`,
-            pad,
+            centerX,
             ty,
-            textW
+            fullW
         );
+        ty += mmToPx(3.2);
     }
 
-    // --- barcode column ---
-    const codeX = pad + textW + colGap;
-    const barH = Math.min(mmToPx(size.barHeight * 0.35), h - pad * 2 - mmToPx(3));
-    const barY = Math.round((h - barH - mmToPx(2.5)) / 2);
-
+    // --- bottom section: full-width barcode ---
     if (variant.barcode) {
-        drawBarcode(ctx, String(variant.barcode), codeX, barY, codeW, barH);
-        ctx.font = `${Math.round(mmToPx(1.6))}px monospace`;
+        const textH = mmToPx(2.0);
+        const remainingH = Math.max(mmToPx(8), h - ty - pad - textH);
+        const barH = remainingH;
+        const barY = ty + mmToPx(0.5);
+
+        drawBarcode(ctx, String(variant.barcode), pad, barY, fullW, barH);
+
+        ctx.font = `${Math.round(mmToPx(1.7))}px monospace`;
         ctx.textAlign = "center";
         ctx.fillText(
             String(variant.barcode),
-            codeX + codeW / 2,
-            barY + barH + mmToPx(0.6),
-            codeW
+            centerX,
+            barY + barH + mmToPx(0.3),
+            fullW
         );
-        ctx.textAlign = "left";
     }
 
     return canvas.toDataURL("image/png");
@@ -290,10 +306,13 @@ export function LabelPrintSheet({ size, children, className = "" }) {
 }
 
 export default function ProductLabel({ productName, variant, size, showSalePrice = true }) {
+    const isThermal = size.layout === "stack";
+    const barHeightPx = isThermal ? Math.max(size.barHeight || 32, 32) : size.barHeight;
+
     const svg = variant.barcode
         ? barcodeToSvg(variant.barcode, {
               moduleWidth: size.moduleWidth,
-              height: size.barHeight,
+              height: barHeightPx,
               showText: !!size.showBarcodeText,
           })
         : null;
@@ -301,7 +320,6 @@ export default function ProductLabel({ productName, variant, size, showSalePrice
     const subtitle = subtitleFor(productName, variant);
     const hasSale =
         showSalePrice && variant.salePrice != null && variant.salePrice !== "";
-    const isThermal = size.layout === "stack";
 
     if (isThermal) {
         return (
@@ -313,47 +331,37 @@ export default function ProductLabel({ productName, variant, size, showSalePrice
                     boxSizing: "border-box",
                     padding: "1mm 1.5mm",
                     display: "flex",
-                    flexDirection: "row",
+                    flexDirection: "column",
                     alignItems: "center",
-                    gap: "1.5mm",
+                    justifyContent: "flex-start",
+                    textAlign: "center",
                 }}
             >
-                <div
-                    className="min-w-0"
-                    style={{
-                        flex: "1 1 auto",
-                        display: "flex",
-                        flexDirection: "column",
-                        justifyContent: "center",
-                        gap: "0.6mm",
-                    }}
-                >
+                {/* Top Section: Product Details */}
+                <div className="w-full flex flex-col items-center min-w-0">
                     <p
-                        className="font-semibold"
+                        className="font-semibold w-full truncate"
                         style={{
                             fontSize: "7.5pt",
                             margin: 0,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            lineHeight: 1.2,
                         }}
                     >
                         {productName}
                     </p>
                     {subtitle && (
                         <p
+                            className="w-full truncate"
                             style={{
                                 fontSize: "5.5pt",
                                 margin: 0,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                lineHeight: 1.2,
                             }}
                         >
                             {subtitle}
                         </p>
                     )}
-                    <div className="flex items-baseline gap-1" style={{ lineHeight: 1.1 }}>
+                    <div className="flex items-baseline justify-center gap-1 mt-0.5" style={{ lineHeight: 1.1 }}>
                         {hasSale ? (
                             <>
                                 <span style={{ fontSize: "5.5pt", textDecoration: "line-through" }}>
@@ -370,12 +378,15 @@ export default function ProductLabel({ productName, variant, size, showSalePrice
                         )}
                     </div>
                 </div>
+
+                {/* Bottom Section: Full Width Barcode with increased height */}
                 <div
-                    className="shrink-0 flex flex-col items-center justify-center"
-                    style={{ maxWidth: "48%", overflow: "hidden" }}
+                    className="w-full flex-1 flex flex-col items-center justify-center min-w-0 mt-0.5"
+                    style={{ overflow: "hidden" }}
                 >
                     {svg ? (
                         <div
+                            className="w-full flex justify-center"
                             style={{ lineHeight: 0, maxWidth: "100%", overflow: "hidden" }}
                             dangerouslySetInnerHTML={{ __html: svg }}
                         />
@@ -385,9 +396,10 @@ export default function ProductLabel({ productName, variant, size, showSalePrice
                     {variant.barcode && (
                         <p
                             style={{
-                                fontSize: "5pt",
-                                margin: "0.4mm 0 0",
+                                fontSize: "5.5pt",
+                                margin: "0.2mm 0 0",
                                 fontFamily: "ui-monospace, monospace",
+                                fontWeight: 500,
                             }}
                         >
                             {variant.barcode}
