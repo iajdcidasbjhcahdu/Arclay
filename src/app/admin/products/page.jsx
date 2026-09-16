@@ -290,7 +290,7 @@ export default function ProductsPage() {
                                                             {product.name}
                                                         </p>
                                                         <p className="text-[12px] text-[#767B71] uppercase tracking-wider font-bold mt-0.5">
-                                                            ID: {product._id.slice(-8).toUpperCase()}
+                                                            {product.brand ? `${product.brand} • ` : ""}ID: {product._id.slice(-8).toUpperCase()}
                                                         </p>
                                                     </div>
                                                 </div>

@@ -63,7 +63,7 @@ async function putHandler(req, { params }) {
         const { id } = await params;
         const body = await req.json();
         const {
-            name, images, description, variationTypes, variants, category,
+            name, brand, images, description, variationTypes, variants, category,
             subcategory, isActive, isFeatured, long_description, barcode, taxRate, hsn,
             metaTemplates, customMetaFields, meta, removeOrphanKeys
         } = body;
@@ -80,6 +80,7 @@ async function putHandler(req, { params }) {
         }
 
         if (name !== undefined) product.name = name;
+        if (brand !== undefined) product.brand = String(brand || "").trim();
         if (images !== undefined) product.images = images;
         if (description !== undefined) product.description = description;
         if (variationTypes !== undefined) product.variationTypes = variationTypes;

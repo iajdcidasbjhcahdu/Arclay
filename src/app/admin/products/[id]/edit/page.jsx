@@ -72,6 +72,7 @@ export default function EditProductPage({ params }) {
                 const p = data.product;
                 setFormData({
                     name: p.name || "",
+                    brand: p.brand || "",
                     images: p.images || [],
                     description: p.description || "",
                     long_description: p.long_description || "",
@@ -358,18 +359,33 @@ export default function EditProductPage({ params }) {
                         <h2 className="font-serif text-xl font-bold text-foreground border-b border-border pb-2">
                             Basic Information
                         </h2>
-                        <div>
-                            <label className="block text-sm font-medium text-foreground mb-2">
-                                Product Name *
-                            </label>
-                            <input
-                                type="text"
-                                value={formData.name}
-                                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                required
-                                className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                placeholder="e.g., Premium Mango Pickle"
-                            />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium text-foreground mb-2">
+                                    Product Name *
+                                </label>
+                                <input
+                                    type="text"
+                                    value={formData.name}
+                                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                                    required
+                                    className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                    placeholder="e.g., Premium Mango Pickle"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-foreground mb-2">
+                                    Brand
+                                </label>
+                                <input
+                                    type="text"
+                                    value={formData.brand}
+                                    onChange={(e) => setFormData({ ...formData, brand: e.target.value })}
+                                    className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                    placeholder="e.g., Arclay / Nestlé"
+                                />
+                            </div>
                         </div>
 
                         <div>

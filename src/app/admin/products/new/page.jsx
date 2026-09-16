@@ -20,6 +20,7 @@ export default function NewProductPage() {
 
     const [formData, setFormData] = useState({
         name: "",
+        brand: "",
         images: [],
         description: "",
         long_description: "",
@@ -151,7 +152,7 @@ export default function NewProductPage() {
                 attributes: attrs,
                 regularPrice: "",
                 salePrice: "",
-                stock: "",
+                stock: "0",
                 sku: "",
                 barcode: "",
                 costPrice: "",
@@ -181,67 +182,43 @@ export default function NewProductPage() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        setLoading(true);
         setError("");
 
-        // Validate variants
-        const validVariants = formData.variants.filter(v =>
-            v.regularPrice && parseFloat(v.regularPrice) >= 0
-        );
-
-        if (validVariants.length === 0) {
-            setError("Product must have at least one variant with a price");
-            return;
-        }
-
-        setLoading(true);
-
         try {
-            const submitData = {
-                ...formData,
-                subcategory: formData.subcategory || null,
-                images: formData.images.filter((img) => img.trim()),
-                variationTypes: formData.variationTypes
-                    .filter(t => t.name.trim() && t.options.some(o => o.trim()))
-                    .map(t => ({
-                        name: t.name.trim(),
-                        options: t.options.filter(o => o.trim())
-                    })),
-                taxRate: parseFloat(formData.taxRate) || 0,
-                hsn: formData.hsn || "",
-                metaTemplates: metaState.metaTemplates,
-                customMetaFields: metaState.customMetaFields,
-                meta: metaState.meta,
-                variants: validVariants.map(v => ({
-                    attributes: v.attributes,
-                    regularPrice: parseFloat(v.regularPrice),
-                    salePrice: v.salePrice ? parseFloat(v.salePrice) : null,
-                    stock: parseInt(v.stock) || 0,
-                    sku: v.sku || "",
-                    barcode: (v.barcode || "").trim(),
-                    costPrice: v.costPrice === "" || v.costPrice == null ? null : parseFloat(v.costPrice),
-                    expiresAt: v.expiresAt || null
-                })),
-            };
-
             const res = await fetch("/api/admin/products", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",
-                body: JSON.stringify(submitData),
+                body: JSON.stringify({
+                    ...formData,
+                    regularPrice: Number(formData.regularPrice),
+                    salePrice: formData.salePrice ? Number(formData.salePrice) : null,
+                    stock: Number(formData.stock),
+                    variants: formData.variants.map((v) => ({
+                        ...v,
+                        regularPrice: Number(v.regularPrice),
+                        salePrice: v.salePrice ? Number(v.salePrice) : null,
+                        stock: Number(v.stock),
+                        costPrice: v.costPrice ? Number(v.costPrice) : null,
+                        expiresAt: v.expiresAt ? new Date(v.expiresAt).toISOString() : null,
+                    })),
+                    metaTemplates: metaState.metaTemplates,
+                    customMetaFields: metaState.customMetaFields,
+                    meta: metaState.meta,
+                }),
             });
 
             const data = await res.json();
 
             if (data.success) {
-                // Barcodes are assigned server-side on create, so send the admin
-                // straight to the printable label sheet.
-                router.push(`/admin/products/${data.product._id}/labels`);
+                router.push("/admin/products");
             } else {
                 setError(data.message || "Failed to create product");
             }
-        } catch (error) {
-            console.error("Create product error:", error);
-            setError("Failed to create product");
+        } catch (err) {
+            console.error("Create product error:", err);
+            setError("Server error");
         } finally {
             setLoading(false);
         }
@@ -279,18 +256,33 @@ export default function NewProductPage() {
                         <h2 className="font-serif text-xl font-bold text-foreground border-b border-border pb-2">
                             Basic Information
                         </h2>
-                        <div>
-                            <label className="block text-sm font-medium text-foreground mb-2">
-                                Product Name *
-                            </label>
-                            <input
-                                type="text"
-                                value={formData.name}
-                                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                required
-                                className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
-                                placeholder="e.g., Premium Mango Pickle"
-                            />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium text-foreground mb-2">
+                                    Product Name *
+                                </label>
+                                <input
+                                    type="text"
+                                    value={formData.name}
+                                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                                    required
+                                    className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                    placeholder="e.g., Premium Mango Pickle"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-foreground mb-2">
+                                    Brand
+                                </label>
+                                <input
+                                    type="text"
+                                    value={formData.brand}
+                                    onChange={(e) => setFormData({ ...formData, brand: e.target.value })}
+                                    className="w-full px-4 py-3 rounded-xl border border-input bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                                    placeholder="e.g., Arclay / Nestlé"
+                                />
+                            </div>
                         </div>
 
                         <div>
