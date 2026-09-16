@@ -9,22 +9,25 @@
  */
 export default {
     // Workbook next to package.json unless you pass --file=
-    excelPath: "./Copy of Product_Catalog_Template.xlsx",
+    excelPath: "./Copy of Copy of Product_Catalog_Template-2.xlsx",
 
     // Sheet names inside the workbook. Prices/options/barcodes come from
     // `variations` only; `products` carries name, category, descriptions, GST, HSN.
     sheets: {
-        categories: "CATEGORY PAGE MASTER",
-        subCategories: "SUB-CATEGORY PAGE MASTER",
-        products: "NEW PRODUCT PAGE",
-        variations: "Variations",
+        categories: "CATEGORY ",
+        subCategories: "SUB-CATEGORY ",
+        products: "FINAL PRODUCT MASTER",
+        variations: "VARIATED PRODUCT LIST",
     },
+
+    // Column on the variations sheet holding the product it belongs to.
+    variationProductColumn: "Parent Product Name",
 
     // Preview only — no Mongo writes
     dryRun: false,
 
     // Delete ALL products and categories first. Leave false to upsert by name.
-    wipeExistingCatalog: false,
+    wipeExistingCatalog: true,
 
     // skip | update  (match existing product by exact name)
     onExistingProduct: "update",
@@ -51,9 +54,27 @@ export default {
         // Fill blank barcodes with a unique 12-digit code
         generateMissingBarcodes: true,
 
-        // Product has no Variations rows at all → fall back to the product
-        // sheet's own MRP/CP/SP as a single variant instead of skipping it
-        treatMissingVariationsAsSimple: true,
+        // The product sheet has no price columns, so a product with no rows on
+        // the variations sheet has no price in the workbook. What to do then:
+        //   keepExisting  reuse the price already in the database; if there is
+        //                 none, do not import the product at all
+        //   zero          reuse the database price; if none, create at ₹0 and
+        //                 leave INACTIVE so it cannot be sold by accident
+        //   skip          never import a product without rows on the
+        //                 variations sheet, even if the database has a price
+        onMissingVariations: "skip",
+
+        // SKU rows whose "Parent Product Name" has no row on the product sheet:
+        //   create  build the product from the SKU rows themselves (they carry
+        //           their own category, brand and description)
+        //   skip    report them and import nothing
+        onOrphanVariations: "create",
+
+        // Same Product Name on two rows of the product sheet:
+        //   merge  keep the first row, ignore the repeat (they are the same
+        //          product typed twice with different wording)
+        //   split  import the repeat separately as "Name (2)"
+        onDuplicateProductName: "merge",
 
         // Product row with a blank Category: "first" = first row of the
         // categories sheet, or give a category name. null = skip the product.
